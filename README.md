@@ -41,9 +41,10 @@ The build adds `pi/controller_pg.c` to sm64ex (`pi/apply.sh`, two small hooks in
 - Leave by holding both top corners of the touch screen for 2 s, or Start + Back on a controller for 2 s.
 - Every connected controller plays (USB or Bluetooth, plugged in at any time, including pads SDL has no mapping for).
 - The pi-games web remote works: its on-screen controller, its picture of the screen and its "Exit game" button.
+- Optional lower render resolution, scaled up to the screen: set `PG_SM64_RES` to a number of lines (`240`, `360`, `480`, `540`, `720`: widescreen, fills the screen; `240` is 427x240 on a 16:9 screen) or to an exact size (`320x240`, `640x480`: 4:3 keeps its shape, with black bars at the sides). `PG_SM64_FILTER=nearest` gives hard pixels. Unset: the screen's own resolution. The pi-games launcher sets these from `extras/sm64/run.sh --res MODE`.
 - Layout: A = A, X or B = B, LT / LB = Z, RT / RB = R, right stick and d-pad = C buttons, Start = Start.
 
-Checked under QEMU only (web controller, picture, both exits by pipe and Start + Back). Touch corners and real controllers are unverified on the device.
+Checked under QEMU only (web picture, exit by the remote and by Start + Back, render scale in both fill and keep-shape modes). Touch corners and real controllers are unverified on the device.
 
 ## Status
 

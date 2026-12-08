@@ -5,7 +5,8 @@
  *   - every connected controller plays (USB or Bluetooth, hot-plugged, also pads SDL has no mapping for);
  *   - the pi-games web remote works: its on-screen controller, its "Exit game" button and its picture of the screen
  *     (same private pipe as sdk/pg_remote.c in pi-games: /dev/shm/pg-remote-<uid>/in, info, frame.bmp);
- *   - leaving: hold both top corners of the touch screen for 2 s, or Start + Back on a controller for 2 s.
+ *   - leaving: hold both top corners of the touch screen for 2 s, or Start + Back on a controller for 2 s;
+ *   - optional lower render resolution, stretched to the screen ($PG_SM64_RES, see "render scale" below).
  * Fixed layout: A = A, X or B = B, LT / LB = Z, RT / RB = R, right stick and d-pad = C buttons, Start = Start.
  */
 #ifdef CAPI_SDL2
@@ -197,7 +198,9 @@ static void remote_poll(void) {
     }
 }
 
-/* Called by gfx_sdl2.c just before the buffers are swapped: write the picture the web remote asked for. */
+static void fit_rect(int w, int h, int ow, int oh, int *x, int *y, int *fw, int *fh);
+
+/* Write the picture the web remote asked for. */
 void pg_bridge_frame(int w, int h) {
     static uint8_t *px, *out;
     static int cap_w, cap_h;
@@ -209,11 +212,13 @@ void pg_bridge_frame(int w, int h) {
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);       /* bottom row first, like a BMP */
     if (glGetError() != GL_NO_ERROR) return;
-    int ow = r_shot_w, oh = ow * 9 / 16;
-    for (int y = 0; y < oh; y++) {
-        const uint8_t *row = px + (size_t)(y * h / oh) * (size_t)w * 4;
-        uint8_t *o = out + (size_t)y * (size_t)ow * 3;
-        for (int x = 0; x < ow; x++) { const uint8_t *s = row + (size_t)(x * w / ow) * 4; o[0] = s[2]; o[1] = s[1]; o[2] = s[0]; o += 3; }
+    int ow = r_shot_w, oh = ow * 9 / 16, fx, fy, fw, fh;
+    fit_rect(w, h, ow, oh, &fx, &fy, &fw, &fh);                    /* a 4:3 picture keeps its shape inside the 16:9 one */
+    if (fw < ow || fh < oh) memset(out, 0, (size_t)ow * (size_t)oh * 3);
+    for (int y = 0; y < fh; y++) {
+        const uint8_t *row = px + (size_t)(y * h / fh) * (size_t)w * 4;
+        uint8_t *o = out + ((size_t)(y + fy) * (size_t)ow + (size_t)fx) * 3;
+        for (int x = 0; x < fw; x++) { const uint8_t *s = row + (size_t)(x * w / fw) * 4; o[0] = s[2]; o[1] = s[1]; o[2] = s[0]; o += 3; }
     }
     char tmp[160], path[160];
     snprintf(tmp, sizeof tmp, "%s/frame.tmp", rdir);
@@ -229,6 +234,179 @@ void pg_bridge_frame(int w, int h) {
     fwrite(hd, 1, 54, f);
     fwrite(out, 1, (size_t)(ow * oh * 3), f);
     if (fclose(f) == 0) rename(tmp, path);
+}
+
+/* ------------------------------------------------------------------------------------------------ render scale
+ * $PG_SM64_RES picks the size the game is drawn at; the picture is then scaled up to the screen.
+ *   "320x240", "640x480" ...  an exact size. A shape different from the screen's (4:3 on a 16:9 screen) keeps its shape:
+ *                             it is centred with black bars, and the game frames the scene for that shape, as on the N64.
+ *   "540", "720" ...          that many lines, as wide as the screen's shape needs (fills the screen).
+ * Unset or 0: drawn straight to the screen at its own size. Fewer pixels to fill is the main way to make the game faster
+ * on the Zero 2 W. $PG_SM64_FILTER=nearest gives hard pixels instead of a smooth stretch. */
+static struct { int state, w, h, win_w, win_h; bool fill; GLuint fbo, tex, depth, prog, vbo; } sc;      /* state: 0 not tried, 1 on, -1 off */
+
+static GLuint sc_shader(GLenum type, const char *src) {
+    GLuint sh = glCreateShader(type);
+    glShaderSource(sh, 1, &src, NULL);
+    glCompileShader(sh);
+    GLint ok = 0;
+    glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    if (!ok) { glDeleteShader(sh); return 0; }
+    return sh;
+}
+
+static void sc_init(int win_w, int win_h) {
+    sc.state = -1;
+    const char *e = getenv("PG_SM64_RES");
+    int w = 0, h = 0;
+    bool fill = true;
+    if (!e || win_w < 16 || win_h < 16) return;
+    if (sscanf(e, "%dx%d", &w, &h) == 2) fill = false;
+    else { h = atoi(e); w = (int)((long)win_w * h / win_h + 1) & ~1; }
+    if (h < 120 || w < 160 || w > 2048 || h > 2048 || (fill && h >= win_h)) return;
+    sc.fill = fill;
+    const char *f = getenv("PG_SM64_FILTER");
+    GLint filter = (f && f[0] == 'n') ? GL_NEAREST : GL_LINEAR;
+    GLint old_tex = 0, old_fbo = 0, old_rb = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &old_tex);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &old_fbo);
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &old_rb);
+    glGenTextures(1, &sc.tex);
+    glBindTexture(GL_TEXTURE_2D, sc.tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    const char *ext = (const char *)glGetString(GL_EXTENSIONS);
+    GLenum depth_fmt = GL_DEPTH_COMPONENT16;
+#ifdef USE_GLES
+    if (ext && strstr(ext, "GL_OES_depth24")) depth_fmt = 0x81A6;      /* GL_DEPTH_COMPONENT24_OES: same precision as the screen's */
+#else
+    (void)ext; depth_fmt = 0x81A6;
+#endif
+    glGenRenderbuffers(1, &sc.depth);
+    glBindRenderbuffer(GL_RENDERBUFFER, sc.depth);
+    glRenderbufferStorage(GL_RENDERBUFFER, depth_fmt, w, h);
+    glGenFramebuffers(1, &sc.fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, sc.fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sc.tex, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, sc.depth);
+    bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    GLuint vs = sc_shader(GL_VERTEX_SHADER, "attribute vec2 p; varying vec2 uv; void main() { uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }");
+    GLuint fs = sc_shader(GL_FRAGMENT_SHADER,
+#ifdef USE_GLES
+        "precision mediump float;\n"
+#endif
+        "varying vec2 uv; uniform sampler2D t; void main() { gl_FragColor = vec4(texture2D(t, uv).rgb, 1.0); }");
+    if (ok && vs && fs) {
+        sc.prog = glCreateProgram();
+        glAttachShader(sc.prog, vs); glAttachShader(sc.prog, fs);
+        glBindAttribLocation(sc.prog, 0, "p");
+        glLinkProgram(sc.prog);
+        GLint linked = 0;
+        glGetProgramiv(sc.prog, GL_LINK_STATUS, &linked);
+        ok = linked != 0;
+    } else ok = false;
+    if (ok) {
+        static const float tri[6] = { -1, -1, 3, -1, -1, 3 };          /* one triangle that covers the screen */
+        GLint old_vbo = 0;
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &old_vbo);
+        glGenBuffers(1, &sc.vbo);
+        glBindBuffer(GL_ARRAY_BUFFER, sc.vbo);
+        glBufferData(GL_ARRAY_BUFFER, sizeof tri, tri, GL_STATIC_DRAW);
+        glBindBuffer(GL_ARRAY_BUFFER, (GLuint)old_vbo);
+    }
+    glBindTexture(GL_TEXTURE_2D, (GLuint)old_tex);
+    glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)old_rb);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)old_fbo);
+    if (!ok) { printf("pg bridge: render scale not available on this GPU; drawing at %dx%d\n", win_w, win_h); return; }
+    sc.w = w; sc.h = h; sc.win_w = win_w; sc.win_h = win_h; sc.state = 1;
+    printf("pg bridge: drawing at %dx%d, scaled up to the %dx%d screen (%s, %s)\n", w, h, win_w, win_h, fill ? "fills it" : "keeps its shape", filter == GL_NEAREST ? "nearest" : "smooth");
+}
+
+/* where a w x h picture sits inside an ow x oh area when it keeps its shape (centred, bars on two sides) */
+static void fit_rect(int w, int h, int ow, int oh, int *x, int *y, int *fw, int *fh) {
+    if ((long)w * oh >= (long)h * ow) { *fw = ow; *fh = (int)((long)ow * h / w); }
+    else { *fh = oh; *fw = (int)((long)oh * w / h); }
+    *x = (ow - *fw) / 2; *y = (oh - *fh) / 2;
+}
+
+/* gfx_sdl2.c: the size the game should draw at (the window's own size comes in) */
+void pg_scale_dimensions(int *w, int *h) {
+    if (sc.state == 0 && SDL_GL_GetCurrentContext()) sc_init(*w, *h);
+    if (sc.state == 1) { sc.win_w = *w; sc.win_h = *h; *w = sc.w; *h = sc.h; }
+}
+
+/* gfx_sdl2.c, start of a frame: draw into the small picture */
+void pg_scale_begin(void) { if (sc.state == 1) glBindFramebuffer(GL_FRAMEBUFFER, sc.fbo); }
+
+/* gfx_sdl2.c, end of a frame: stretch the small picture over the screen, leaving the game's GL state as it was */
+void pg_scale_present(void) {
+    if (sc.state != 1) return;
+    GLint prog = 0, vbo = 0, act = 0, tex = 0, vp[4], a_en = 0, a_size = 4, a_stride = 0, a_type = GL_FLOAT, a_norm = 0, a_buf = 0;
+    void *a_ptr = NULL;
+    GLint en[8] = { 0 };
+    GLboolean scis = glIsEnabled(GL_SCISSOR_TEST), depth = glIsEnabled(GL_DEPTH_TEST), blend = glIsEnabled(GL_BLEND), cull = glIsEnabled(GL_CULL_FACE);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &vbo);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &act);
+    glGetIntegerv(GL_VIEWPORT, vp);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &a_en);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_SIZE, &a_size);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &a_stride);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_TYPE, &a_type);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &a_norm);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &a_buf);
+    glGetVertexAttribPointerv(0, GL_VERTEX_ATTRIB_ARRAY_POINTER, &a_ptr);
+    for (int i = 1; i < 8; i++) { glGetVertexAttribiv((GLuint)i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &en[i]); if (en[i]) glDisableVertexAttribArray((GLuint)i); }
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
+    if (sc.fill) glViewport(0, 0, sc.win_w, sc.win_h);
+    else {
+        int x, y, fw, fh;
+        GLfloat cc[4];
+        fit_rect(sc.w, sc.h, sc.win_w, sc.win_h, &x, &y, &fw, &fh);
+        glGetFloatv(GL_COLOR_CLEAR_VALUE, cc);
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);                                  /* the bars */
+        glClearColor(cc[0], cc[1], cc[2], cc[3]);
+        glViewport(x, y, fw, fh);
+    }
+    glUseProgram(sc.prog);
+    glBindTexture(GL_TEXTURE_2D, sc.tex);
+    glBindBuffer(GL_ARRAY_BUFFER, sc.vbo);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, (void *)0);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+
+    glBindBuffer(GL_ARRAY_BUFFER, (GLuint)a_buf);
+    if (a_buf || a_ptr) glVertexAttribPointer(0, a_size, (GLenum)a_type, (GLboolean)a_norm, a_stride, a_ptr);
+    if (!a_en) glDisableVertexAttribArray(0);
+    for (int i = 1; i < 8; i++) if (en[i]) glEnableVertexAttribArray((GLuint)i);
+    glBindBuffer(GL_ARRAY_BUFFER, (GLuint)vbo);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)tex);
+    glActiveTexture((GLenum)act);
+    glUseProgram((GLuint)prog);
+    glViewport(vp[0], vp[1], vp[2], vp[3]);
+    if (scis) glEnable(GL_SCISSOR_TEST);
+    if (depth) glEnable(GL_DEPTH_TEST);
+    if (blend) glEnable(GL_BLEND);
+    if (cull) glEnable(GL_CULL_FACE);
+}
+
+/* gfx_sdl2.c, just before the buffers are swapped (win_w x win_h: the window's drawable size) */
+void pg_bridge_swap(int win_w, int win_h) {
+    static int after = -1;                 /* $PG_SM64_SHOT_SCREEN=1 (testing): the web picture shows the stretched screen */
+    if (after < 0) { const char *e = getenv("PG_SM64_SHOT_SCREEN"); after = e && e[0] == '1'; }
+    int w = win_w, h = win_h;
+    pg_scale_dimensions(&w, &h);
+    if (!after) pg_bridge_frame(w, h);
+    pg_scale_present();
+    if (after) pg_bridge_frame(win_w, win_h);
 }
 
 /* ------------------------------------------------------------------------------------------------ controllers */

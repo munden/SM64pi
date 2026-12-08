@@ -21,21 +21,27 @@ index 34ca9ca..3aefaef 100644
      #endif
      &controller_keyboard,
 diff --git a/src/pc/gfx/gfx_sdl2.c b/src/pc/gfx/gfx_sdl2.c
-index 243a704..fe16306 100644
+index 243a704..afc3e2e 100644
 --- a/src/pc/gfx/gfx_sdl2.c
 +++ b/src/pc/gfx/gfx_sdl2.c
-@@ -234,6 +234,10 @@ static void gfx_sdl_onkeyup(int scancode) {
-         kb_key_up(translate_scancode(scancode));
+@@ -202,9 +202,16 @@ static void gfx_sdl_main_loop(void (*run_one_game_iter)(void)) {
+     run_one_game_iter();
  }
  
 +// pi-games bridge (src/pc/controller/controller_pg.c)
 +void pg_bridge_finger(int down, int64_t id, float x, float y);
-+void pg_bridge_frame(int w, int h);
++void pg_bridge_swap(int win_w, int win_h);
++void pg_scale_dimensions(int *w, int *h);
++void pg_scale_begin(void);
 +
- static void gfx_sdl_handle_events(void) {
-     SDL_Event event;
-     while (SDL_PollEvent(&event)) {
-@@ -263,6 +267,13 @@ static void gfx_sdl_handle_events(void) {
+ static void gfx_sdl_get_dimensions(uint32_t *width, uint32_t *height) {
+     int w, h;
+     SDL_GetWindowSize(wnd, &w, &h);
++    pg_scale_dimensions(&w, &h);          // pi-games bridge: optional lower render resolution
+     if (width) *width = w;
+     if (height) *height = h;
+ }
+@@ -263,6 +270,13 @@ static void gfx_sdl_handle_events(void) {
                      }
                  }
                  break;
@@ -49,11 +55,19 @@ index 243a704..fe16306 100644
              case SDL_QUIT:
                  game_exit();
                  break;
-@@ -306,6 +317,7 @@ static inline void sync_framerate_with_timer(void) {
+@@ -283,6 +297,7 @@ static void gfx_sdl_set_keyboard_callbacks(kb_callback_t on_key_down, kb_callbac
+ }
+ 
+ static bool gfx_sdl_start_frame(void) {
++    pg_scale_begin();
+     return true;
+ }
+ 
+@@ -306,6 +321,7 @@ static inline void sync_framerate_with_timer(void) {
  static void gfx_sdl_swap_buffers_begin(void) {
      // Swap after we finished rendering, only if this frame wasn't dropped.
      // This will wait for vblank if vsync is enabled and then update our window with our render.
-+    { int pw = 0, ph = 0; SDL_GL_GetDrawableSize(wnd, &pw, &ph); pg_bridge_frame(pw, ph); }   // web remote picture
++    { int pw = 0, ph = 0; SDL_GL_GetDrawableSize(wnd, &pw, &ph); pg_bridge_swap(pw, ph); }   // pi-games bridge: web remote picture, render scale
      SDL_GL_SwapWindow(wnd);
  }
  
