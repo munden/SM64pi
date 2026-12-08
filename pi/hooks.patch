@@ -1,0 +1,59 @@
+diff --git a/src/pc/controller/controller_entry_point.c b/src/pc/controller/controller_entry_point.c
+index 34ca9ca..3aefaef 100644
+--- a/src/pc/controller/controller_entry_point.c
++++ b/src/pc/controller/controller_entry_point.c
+@@ -8,12 +8,16 @@
+ #include "controller_keyboard.h"
+ #include "controller_sdl.h"
+ 
++extern struct ControllerAPI controller_pg;
++
+ // Analog camera movement by Pathétique (github.com/vrmiguel), y0shin and Mors
+ // Contribute or communicate bugs at github.com/vrmiguel/sm64-analog-camera
+ 
+ static struct ControllerAPI *controller_implementations[] = {
+     &controller_recorded_tas,
+-    #if defined(CAPI_SDL2) || defined(CAPI_SDL1)
++    #if defined(CAPI_SDL2)
++    &controller_pg,           // pi-games bridge (controller_pg.c) instead of the stock SDL pad reader
++    #elif defined(CAPI_SDL1)
+     &controller_sdl,
+     #endif
+     &controller_keyboard,
+diff --git a/src/pc/gfx/gfx_sdl2.c b/src/pc/gfx/gfx_sdl2.c
+index 243a704..fe16306 100644
+--- a/src/pc/gfx/gfx_sdl2.c
++++ b/src/pc/gfx/gfx_sdl2.c
+@@ -234,6 +234,10 @@ static void gfx_sdl_onkeyup(int scancode) {
+         kb_key_up(translate_scancode(scancode));
+ }
+ 
++// pi-games bridge (src/pc/controller/controller_pg.c)
++void pg_bridge_finger(int down, int64_t id, float x, float y);
++void pg_bridge_frame(int w, int h);
++
+ static void gfx_sdl_handle_events(void) {
+     SDL_Event event;
+     while (SDL_PollEvent(&event)) {
+@@ -263,6 +267,13 @@ static void gfx_sdl_handle_events(void) {
+                     }
+                 }
+                 break;
++            case SDL_FINGERDOWN:
++            case SDL_FINGERMOTION:
++                pg_bridge_finger(1, (int64_t)event.tfinger.fingerId, event.tfinger.x, event.tfinger.y);
++                break;
++            case SDL_FINGERUP:
++                pg_bridge_finger(0, (int64_t)event.tfinger.fingerId, event.tfinger.x, event.tfinger.y);
++                break;
+             case SDL_QUIT:
+                 game_exit();
+                 break;
+@@ -306,6 +317,7 @@ static inline void sync_framerate_with_timer(void) {
+ static void gfx_sdl_swap_buffers_begin(void) {
+     // Swap after we finished rendering, only if this frame wasn't dropped.
+     // This will wait for vblank if vsync is enabled and then update our window with our render.
++    { int pw = 0, ph = 0; SDL_GL_GetDrawableSize(wnd, &pw, &ph); pg_bridge_frame(pw, ph); }   // web remote picture
+     SDL_GL_SwapWindow(wnd);
+ }
+ 

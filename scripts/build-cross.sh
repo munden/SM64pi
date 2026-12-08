@@ -16,6 +16,7 @@ echo "$US_SHA1  $ROM" | sha1sum -c - >/dev/null || { echo "ROM is not the US ver
 mkdir -p "$ROOT/work" "$ROOT/dist"
 [ -d "$SRC" ] || git clone --single-branch --branch nightly https://github.com/sm64pc/sm64ex.git "$SRC"
 cp "$ROM" "$SRC/baserom.us.z64"
+"$ROOT/pi/apply.sh" "$SRC"      # pi-games bridge: corner-hold exit, web remote, every controller (see pi/controller_pg.c)
 cd "$SRC"
 
 # Asset tools must run on the host, so build them with the host compiler first.

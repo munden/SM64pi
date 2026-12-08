@@ -34,6 +34,17 @@ The launcher installs the runtime libraries (`libsdl2-2.0-0`, `libgles2`) if mis
 
 Settings and saves live in `~/.local/share/sm64ex/`.
 
+## pi-games bridge
+
+The build adds `pi/controller_pg.c` to sm64ex (`pi/apply.sh`, two small hooks in `pi/hooks.patch`) so the game behaves like the programs the [pi-games](https://github.com/munden/pi-games) menu starts:
+
+- Leave by holding both top corners of the touch screen for 2 s, or Start + Back on a controller for 2 s.
+- Every connected controller plays (USB or Bluetooth, plugged in at any time, including pads SDL has no mapping for).
+- The pi-games web remote works: its on-screen controller, its picture of the screen and its "Exit game" button.
+- Layout: A = A, X or B = B, LT / LB = Z, RT / RB = R, right stick and d-pad = C buttons, Start = Start.
+
+Checked under QEMU only (web controller, picture, both exits by pipe and Start + Back). Touch corners and real controllers are unverified on the device.
+
 ## Status
 
 - Both binaries build cleanly from sm64ex `nightly` (d7ca2c0).
