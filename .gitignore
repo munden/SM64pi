@@ -1,0 +1,6 @@
+# Never commit the ROM or anything built from it
+*.z64
+*.n64
+*.v64
+dist/
+work/
