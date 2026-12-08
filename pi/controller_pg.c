@@ -479,13 +479,62 @@ static void pads_scan(void) {
     }
 }
 
+static int buf_watch(void *user, SDL_Event *e);
+
 static void controller_pg_init(void) {
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     if (SDL_Init(SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0) { fprintf(stderr, "pg bridge: SDL init error: %s\n", SDL_GetError()); return; }
     const char *mp = getenv("SDL_GAMECONTROLLERCONFIG_FILE");
     if (mp && *mp) SDL_GameControllerAddMappingsFromFile(mp);
+    SDL_AddEventWatch(buf_watch, NULL);
     remote_start();
     init_ok = true;
+}
+
+/* ---- input buffer ----
+ * The game reads the pad once per game frame (30 a second, fewer when the Pi is busy). Looking only at what is held at
+ * that moment loses a quick tap that starts and ends between two reads, and turns "let go and press again" inside one
+ * frame into one long hold; both break timed moves such as the triple jump. SDL reports every press as an event, in
+ * order, so each press is remembered until the game has seen it: a tap is shown as held for one read, and a second
+ * press is shown as a release for one read and then the press. */
+#define TRIG_ON 0.35f
+static uint32_t buf_down, buf_redo, buf_prev;
+static bool buf_trig[2];
+
+static int buf_watch(void *user, SDL_Event *e) {
+    (void)user;
+    if (e->type == SDL_CONTROLLERBUTTONDOWN) {
+        switch (e->cbutton.button) {
+            case SDL_CONTROLLER_BUTTON_A: buf_down |= 1; break;
+            case SDL_CONTROLLER_BUTTON_B: buf_down |= 2; break;
+            case SDL_CONTROLLER_BUTTON_X: buf_down |= 4; break;
+            case SDL_CONTROLLER_BUTTON_Y: buf_down |= 8; break;
+            case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: buf_down |= 16; break;
+            case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: buf_down |= 32; break;
+            case SDL_CONTROLLER_BUTTON_START: buf_down |= 128; break;
+            case SDL_CONTROLLER_BUTTON_DPAD_UP: buf_down |= 256; break;
+            case SDL_CONTROLLER_BUTTON_DPAD_DOWN: buf_down |= 512; break;
+            case SDL_CONTROLLER_BUTTON_DPAD_LEFT: buf_down |= 1024; break;
+            case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: buf_down |= 2048; break;
+            default: break;
+        }
+    } else if (e->type == SDL_CONTROLLERAXISMOTION && (e->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT || e->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT)) {
+        int k = e->caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT;
+        bool on = e->caxis.value / 32767.0f > TRIG_ON;
+        if (on && !buf_trig[k]) buf_down |= k ? 32 : 16;          /* a trigger squeezed past the line is a press of Z / R */
+        buf_trig[k] = on;
+    }
+    return 1;
+}
+
+/* held: what is down right now. Returns what the game is shown this read. Back (64) is left alone: it only leaves. */
+static uint32_t buf_apply(uint32_t held) {
+    uint32_t again = buf_down & buf_prev & ~buf_redo;            /* pressed again while the game still thinks it is held */
+    uint32_t out = (held | buf_down | buf_redo) & ~again;
+    buf_redo = again;                                            /* the new press is shown on the next read */
+    buf_down = 0;
+    buf_prev = out;
+    return out;
 }
 
 static inline s8 stick8(float v) { int i = (int)(v * 127.0f); return (s8)(i < -128 ? -128 : i > 127 ? 127 : i); }
@@ -531,10 +580,14 @@ static void controller_pg_read(OSContPad *pad) {
         if (rpad.ax[5] > rt) rt = rpad.ax[5];
     }
 
+    if (lt > TRIG_ON) held |= 16;
+    if (rt > TRIG_ON) held |= 32;
+    uint32_t real = held;                                        /* leaving looks at what is really held */
+    held = buf_apply(held & ~64u) | (held & 64);
     if (held & 1) pad->button |= A_BUTTON;
     if (held & (2 | 4)) pad->button |= B_BUTTON;
-    if ((held & 16) || lt > 0.35f) pad->button |= Z_TRIG;
-    if ((held & 32) || rt > 0.35f) pad->button |= R_TRIG;
+    if (held & 16) pad->button |= Z_TRIG;
+    if (held & 32) pad->button |= R_TRIG;
     if (held & 128) pad->button |= START_BUTTON;
     if ((held & 256) || (held & 8) || ry < -0.5f) pad->button |= U_CBUTTONS;
     if ((held & 512) || ry > 0.5f) pad->button |= D_CBUTTONS;
@@ -549,7 +602,7 @@ static void controller_pg_read(OSContPad *pad) {
     for (int i = 0; i < MAX_PTS; i++) if (pts[i].on && pts[i].y < CORNER_Y) { if (pts[i].x < CORNER_X) tl = true; if (pts[i].x > 1.0f - CORNER_X) tr = true; }
     for (int k = 0; k < n_evd; k++) for (int s = 0; s < EV_SLOTS; s++) if (evd[k].s[s].on && evd[k].s[s].y < CORNER_Y) { if (evd[k].s[s].x < CORNER_X) tl = true; if (evd[k].s[s].x > 1.0f - CORNER_X) tr = true; }
     if (tl && tr) { if (!leave_touch_since) leave_touch_since = now ? now : 1; } else leave_touch_since = 0;
-    if ((held & 192) == 192) { if (!leave_pad_since) leave_pad_since = now ? now : 1; } else leave_pad_since = 0;
+    if ((real & 192) == 192) { if (!leave_pad_since) leave_pad_since = now ? now : 1; } else leave_pad_since = 0;
     if (r_quit || (leave_touch_since && now - leave_touch_since >= HOLD_MS) || (leave_pad_since && now - leave_pad_since >= HOLD_MS)) {
         printf("pg bridge: leaving\n");
         game_exit();
