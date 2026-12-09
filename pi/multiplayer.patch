@@ -97,7 +97,7 @@ index f61f2bf..505bfe1 100644
  // Unused function that directly jumps to a behavior command and resets the object's stack index.
  static void goto_behavior_unused(const BehaviorScript *bhvAddr) {
 diff --git a/src/game/area.c b/src/game/area.c
-index ba7768a..690012c 100644
+index ba7768a..b829157 100644
 --- a/src/game/area.c
 +++ b/src/game/area.c
 @@ -21,10 +21,11 @@
@@ -156,19 +156,24 @@ index ba7768a..690012c 100644
      }
  }
  
-@@ -369,7 +377,10 @@ void play_transition_after_delay(s16 transType, s16 time, u8 red, u8 green, u8 b
+@@ -369,7 +377,15 @@ void play_transition_after_delay(s16 transType, s16 time, u8 red, u8 green, u8 b
  }
  
  void render_game(void) {
 -    if (gCurrentArea != NULL && !gWarpTransition.pauseRendering) {
-+    if (gCurrentArea != NULL && (!gWarpTransition.pauseRendering || mp_hide_transition())) {
++    // online play: while one player's screen is black for a warp inside the area, the others go on. All of
++    // this runs on every machine all the same (menus and paintings are part of the game); the player
++    // with the black screen just does not get the picture.
++    if (gCurrentArea != NULL && (!gWarpTransition.pauseRendering || mp_single_transition())) {
 +        Gfx *mpGfx;
++        Gfx *mpStart = gDisplayListHead;
++        s32 mpBlack = gWarpTransition.pauseRendering && !mp_hide_transition();
 +
 +        mp_render_begin();          // online play: the picture is the local player's view
          geo_process_root(gCurrentArea->unk04, D_8032CE74, D_8032CE78, gFBSetColor);
  
          gSPViewport(gDisplayListHead++, VIRTUAL_TO_PHYSICAL(&D_8032CF00));
-@@ -377,6 +388,7 @@ void render_game(void) {
+@@ -377,6 +393,7 @@ void render_game(void) {
          gDPSetScissor(gDisplayListHead++, G_SC_NON_INTERLACE, 0, BORDER_HEIGHT, SCREEN_WIDTH,
                        SCREEN_HEIGHT - BORDER_HEIGHT);
          render_hud();
@@ -176,7 +181,7 @@ index ba7768a..690012c 100644
  
          gDPSetScissor(gDisplayListHead++, G_SC_NON_INTERLACE, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
          render_text_labels();
-@@ -384,7 +396,14 @@ void render_game(void) {
+@@ -384,7 +401,14 @@ void render_game(void) {
          print_displaying_credits_entry();
          gDPSetScissor(gDisplayListHead++, G_SC_NON_INTERLACE, 0, BORDER_HEIGHT, SCREEN_WIDTH,
                        SCREEN_HEIGHT - BORDER_HEIGHT);
@@ -191,7 +196,7 @@ index ba7768a..690012c 100644
  
          if (gPauseScreenMode != 0) {
              gSaveOptSelectIndex = gPauseScreenMode;
-@@ -398,8 +417,13 @@ void render_game(void) {
+@@ -398,8 +422,13 @@ void render_game(void) {
  
          if (gWarpTransition.isActive) {
              if (gWarpTransDelay == 0) {
@@ -205,10 +210,14 @@ index ba7768a..690012c 100644
                  if (!gWarpTransition.isActive) {
                      if (gWarpTransition.type & 1) {
                          gWarpTransition.pauseRendering = TRUE;
-@@ -411,6 +435,8 @@ void render_game(void) {
+@@ -411,6 +440,12 @@ void render_game(void) {
                  gWarpTransDelay--;
              }
          }
++        if (mpBlack) {
++            gDisplayListHead = mpStart;
++            clear_frame_buffer(gWarpTransFBSetColor);
++        }
 +        gDPSetScissor(gDisplayListHead++, G_SC_NON_INTERLACE, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
 +        mp_draw_overlay();
      } else {
@@ -649,7 +658,7 @@ index c3c14a5..5981c03 100644
          }
      }
 diff --git a/src/game/game_init.c b/src/game/game_init.c
-index c2df451..04a2523 100644
+index c2df451..8570d84 100644
 --- a/src/game/game_init.c
 +++ b/src/game/game_init.c
 @@ -20,6 +20,8 @@
@@ -673,7 +682,7 @@ index c2df451..04a2523 100644
      // if any controllers are plugged in, update the
      // controller information.
      if (gControllerBits) {
-@@ -499,6 +506,39 @@ void read_controller_inputs(void) {
+@@ -499,6 +506,42 @@ void read_controller_inputs(void) {
      gPlayer3Controller->buttonDown = gPlayer1Controller->buttonDown;
  }
  
@@ -689,10 +698,13 @@ index c2df451..04a2523 100644
 +}
 +
 +// online play: a frame with only the online screens on it (the game itself is not running)
++extern Vp D_8032CF00; // area.c: the whole screen
++
 +void mp_ui_frame_begin(void) {
 +    config_gfx_pool();
 +    init_render_image();
 +    clear_frame_buffer((GPACK_RGBA5551(0, 0, 40, 1) << 16) | GPACK_RGBA5551(0, 0, 40, 1));
++    gSPViewport(gDisplayListHead++, VIRTUAL_TO_PHYSICAL(&D_8032CF00));
 +}
 +
 +void mp_ui_frame_end(void) {
@@ -713,7 +725,7 @@ index c2df451..04a2523 100644
  // initialize the controller structs to point at the OSCont information.
  void init_controllers(void) {
      s16 port, cont;
-@@ -550,6 +590,12 @@ void setup_game_memory(void) {
+@@ -550,6 +593,12 @@ void setup_game_memory(void) {
      D_80339CF0 = main_pool_alloc(0x4000, MEMORY_POOL_LEFT);
      set_segment_base_addr(17, (void *) D_80339CF0);
      func_80278A78(&D_80339D10, gMarioAnims, D_80339CF0);
@@ -726,7 +738,7 @@ index c2df451..04a2523 100644
      D_80339CF4 = main_pool_alloc(2048, MEMORY_POOL_LEFT);
      set_segment_base_addr(24, (void *) D_80339CF4);
      func_80278A78(&gDemo, gDemoInputs, D_80339CF4);
-@@ -569,11 +615,15 @@ void thread5_game_loop(UNUSED void *arg) {
+@@ -569,11 +618,15 @@ void thread5_game_loop(UNUSED void *arg) {
      init_controllers();
      create_thread_6();
      save_file_load_all();
@@ -743,7 +755,7 @@ index c2df451..04a2523 100644
      play_music(SEQ_PLAYER_SFX, SEQUENCE_ARGS(0, SEQ_SOUND_PLAYER), 0);
      set_sound_mode(save_file_get_sound_mode());
 diff --git a/src/game/ingame_menu.c b/src/game/ingame_menu.c
-index 7ae9f1e..3ace049 100644
+index 7ae9f1e..53362c8 100644
 --- a/src/game/ingame_menu.c
 +++ b/src/game/ingame_menu.c
 @@ -23,6 +23,7 @@
@@ -811,8 +823,16 @@ index 7ae9f1e..3ace049 100644
              }
          }
  
+@@ -3073,6 +3080,7 @@ s16 render_menus_and_dialogs() {
+     create_dl_ortho_matrix();
+ 
+     if (gMenuMode != -1) {
++        mp_merge_controllers(); // online play: the pause and save screens are on everyone's screen, anyone may answer
+         switch (gMenuMode) {
+             case 0:
+                 mode = render_pause_courses_and_castle();
 diff --git a/src/game/level_update.c b/src/game/level_update.c
-index 72a6a60..ad6d53e 100644
+index 72a6a60..1e9c627 100644
 --- a/src/game/level_update.c
 +++ b/src/game/level_update.c
 @@ -34,6 +34,9 @@
@@ -874,7 +894,7 @@ index 72a6a60..ad6d53e 100644
  
      if (gMarioState->action != ACT_UNINITIALIZED) {
          gPlayerSpawnInfos[0].startPos[0] = (s16) spawnNode->object->oPosX;
-@@ -386,16 +406,30 @@ void init_mario_after_warp(void) {
+@@ -386,16 +406,35 @@ void init_mario_after_warp(void) {
          if (sWarpDest.type == WARP_TYPE_CHANGE_LEVEL || sWarpDest.type == WARP_TYPE_CHANGE_AREA) {
              gPlayerSpawnInfos[0].areaIndex = sWarpDest.areaIdx;
              load_mario_area();
@@ -904,13 +924,18 @@ index 72a6a60..ad6d53e 100644
 -    reset_camera(gCurrentArea->camera);
 +    MP_FOR_EACH_PLAYER(i) {
 +        if (single < 0 || single == i) {
++            struct Object *secondFocus = gSecondCameraFocus;
++
 +            reset_camera(gCurrentArea->camera);
++            if (single >= 0) {
++                gSecondCameraFocus = secondFocus; // (a boss the others are still fighting)
++            }
 +        }
 +    }
      sWarpDest.type = WARP_TYPE_NOT_WARPING;
      sDelayedWarpOp = WARP_OP_NONE;
  
-@@ -485,6 +519,7 @@ void warp_level(void) {
+@@ -485,6 +524,7 @@ void warp_level(void) {
  
  void warp_credits(void) {
      s32 marioAction;
@@ -918,7 +943,7 @@ index 72a6a60..ad6d53e 100644
  
      switch (sWarpDest.nodeId) {
          case WARP_NODE_CREDITS_START:
-@@ -512,11 +547,13 @@ void warp_credits(void) {
+@@ -512,11 +552,13 @@ void warp_credits(void) {
      gPlayerSpawnInfos[0].areaIndex = sWarpDest.areaIdx;
  
      load_mario_area();
@@ -937,7 +962,7 @@ index 72a6a60..ad6d53e 100644
  
      sWarpDest.type = WARP_TYPE_NOT_WARPING;
      sDelayedWarpOp = WARP_OP_NONE;
-@@ -528,7 +565,9 @@ void warp_credits(void) {
+@@ -528,7 +570,9 @@ void warp_credits(void) {
      }
  }
  
@@ -948,7 +973,7 @@ index 72a6a60..ad6d53e 100644
      s16 cameraAngle;
      struct Surface *floor;
  
-@@ -560,11 +599,23 @@ void check_instant_warp(void) {
+@@ -560,11 +604,23 @@ void check_instant_warp(void) {
                  warp_camera(warp->displacement[0], warp->displacement[1], warp->displacement[2]);
  
                  gMarioState->area->camera->yaw = cameraAngle;
@@ -972,7 +997,7 @@ index 72a6a60..ad6d53e 100644
  s16 music_changed_through_warp(s16 arg) {
      struct ObjectWarpNode *warpNode = area_get_warp_node(arg);
      s16 levelNum = warpNode->node.destLevel & 0x7F;
-@@ -656,7 +707,11 @@ struct WarpNode *get_painting_warp_node(void) {
+@@ -656,7 +712,11 @@ struct WarpNode *get_painting_warp_node(void) {
  /**
   * Check is Mario has entered a painting, and if so, initiate a warp.
   */
@@ -985,7 +1010,7 @@ index 72a6a60..ad6d53e 100644
      if (gCurrentArea->paintingWarpNodes != NULL && gMarioState->floor != NULL) {
          struct WarpNode warpNode;
          struct WarpNode *pWarpNode = get_painting_warp_node();
-@@ -671,6 +726,9 @@ void initiate_painting_warp(void) {
+@@ -671,6 +731,9 @@ void initiate_painting_warp(void) {
                      D_8032C9E0 = check_warp_checkpoint(&warpNode);
                  }
  
@@ -995,7 +1020,7 @@ index 72a6a60..ad6d53e 100644
                  initiate_warp(warpNode.destLevel & 0x7F, warpNode.destArea, warpNode.destNode, 0);
                  check_if_should_set_warp_checkpoint(&warpNode);
  
-@@ -690,6 +748,14 @@ void initiate_painting_warp(void) {
+@@ -690,6 +753,14 @@ void initiate_painting_warp(void) {
      }
  }
  
@@ -1010,7 +1035,7 @@ index 72a6a60..ad6d53e 100644
  /**
   * If there is not already a delayed warp, schedule one. The source node is
   * based on the warp operation and sometimes Mario's used object.
-@@ -698,6 +764,15 @@ void initiate_painting_warp(void) {
+@@ -698,6 +769,15 @@ void initiate_painting_warp(void) {
  s16 level_trigger_warp(struct MarioState *m, s32 warpOp) {
      s32 val04 = TRUE;
  
@@ -1026,7 +1051,7 @@ index 72a6a60..ad6d53e 100644
      if (sDelayedWarpOp == WARP_OP_NONE) {
          m->invincTimer = -1;
          sDelayedWarpArg = 0;
-@@ -805,6 +880,20 @@ s16 level_trigger_warp(struct MarioState *m, s32 warpOp) {
+@@ -805,6 +885,20 @@ s16 level_trigger_warp(struct MarioState *m, s32 warpOp) {
                  break;
          }
  
@@ -1047,7 +1072,7 @@ index 72a6a60..ad6d53e 100644
          if (val04 && gCurrDemoInput == NULL) {
              fadeout_music((3 * sDelayedWarpTimer / 2) * 8 - 2);
          }
-@@ -884,7 +973,7 @@ void initiate_delayed_warp(void) {
+@@ -884,7 +978,7 @@ void initiate_delayed_warp(void) {
      }
  }
  
@@ -1056,7 +1081,7 @@ index 72a6a60..ad6d53e 100644
      if (gCurrCreditsEntry == NULL) {
          s16 numHealthWedges = gMarioState->health > 0 ? gMarioState->health >> 8 : 0;
  
-@@ -943,6 +1032,30 @@ void update_hud_values(void) {
+@@ -943,6 +1037,30 @@ void update_hud_values(void) {
      }
  }
  
@@ -1087,7 +1112,7 @@ index 72a6a60..ad6d53e 100644
  /**
   * Update objects, HUD, and camera. This update function excludes things like
   * endless staircase, warps, pausing, etc. This is used when entering a painting,
-@@ -954,7 +1067,7 @@ void basic_update(UNUSED s16 *arg) {
+@@ -954,7 +1072,7 @@ void basic_update(UNUSED s16 *arg) {
      update_hud_values();
  
      if (gCurrentArea != NULL) {
@@ -1096,7 +1121,7 @@ index 72a6a60..ad6d53e 100644
      }
  }
  
-@@ -984,7 +1097,7 @@ s32 play_mode_normal(void) {
+@@ -984,7 +1102,7 @@ s32 play_mode_normal(void) {
      update_hud_values();
  
      if (gCurrentArea != NULL) {
@@ -1105,7 +1130,7 @@ index 72a6a60..ad6d53e 100644
      }
  
      initiate_painting_warp();
-@@ -1000,7 +1113,7 @@ s32 play_mode_normal(void) {
+@@ -1000,7 +1118,7 @@ s32 play_mode_normal(void) {
          } else if (pressed_pause()) {
              lower_background_noise(1);
              cancel_rumble();
@@ -1114,7 +1139,7 @@ index 72a6a60..ad6d53e 100644
              set_play_mode(PLAY_MODE_PAUSED);
          }
      }
-@@ -1013,7 +1126,7 @@ s32 play_mode_paused(void) {
+@@ -1013,7 +1131,7 @@ s32 play_mode_paused(void) {
          set_menu_mode(RENDER_PAUSE_SCREEN);
      } else if (gPauseScreenMode == 1) {
          raise_background_noise(1);
@@ -1123,7 +1148,7 @@ index 72a6a60..ad6d53e 100644
          set_play_mode(PLAY_MODE_NORMAL);
      } else if (gPauseScreenMode == 2) {
          // Exit level
-@@ -1031,7 +1144,7 @@ s32 play_mode_paused(void) {
+@@ -1031,7 +1149,7 @@ s32 play_mode_paused(void) {
          game_exit();
      }
  
@@ -1132,7 +1157,7 @@ index 72a6a60..ad6d53e 100644
  
      return 0;
  }
-@@ -1162,6 +1275,7 @@ s32 update_level(void) {
+@@ -1162,6 +1280,7 @@ s32 update_level(void) {
  
  s32 init_level(void) {
      s32 val4 = 0;
@@ -1140,7 +1165,7 @@ index 72a6a60..ad6d53e 100644
  
      set_play_mode(PLAY_MODE_NORMAL);
  
-@@ -1186,21 +1300,25 @@ s32 init_level(void) {
+@@ -1186,21 +1305,25 @@ s32 init_level(void) {
      } else {
          if (gPlayerSpawnInfos[0].areaIndex >= 0) {
              load_mario_area();
@@ -1178,7 +1203,7 @@ index 72a6a60..ad6d53e 100644
                      }
                  }
              }
-@@ -1297,6 +1415,7 @@ s32 lvl_set_current_level(UNUSED s16 arg0, s32 levelNum) {
+@@ -1297,6 +1420,7 @@ s32 lvl_set_current_level(UNUSED s16 arg0, s32 levelNum) {
      if (gCurrLevelNum != LEVEL_BOWSER_1 && gCurrLevelNum != LEVEL_BOWSER_2
          && gCurrLevelNum != LEVEL_BOWSER_3) {
          gMarioState->numCoins = 0;
@@ -1752,7 +1777,7 @@ index 7113e7c..02e5e7c 100644
 +    mp_objects_done();
  }
 diff --git a/src/game/options_menu.c b/src/game/options_menu.c
-index 56ebdeb..9a9be86 100644
+index 56ebdeb..f439832 100644
 --- a/src/game/options_menu.c
 +++ b/src/game/options_menu.c
 @@ -16,6 +16,7 @@
@@ -1777,15 +1802,23 @@ index 56ebdeb..9a9be86 100644
  static void optvideo_reset_window(UNUSED struct Option *self, s32 arg) {
      if (!arg) {
          // Restrict reset to A press and not directions
-@@ -304,6 +312,7 @@ static struct Option optsMain[] = {
-     DEF_OPT_SUBMENU( menuStr[2], &menuControls ),
-     DEF_OPT_SUBMENU( menuStr[3], &menuVideo ),
-     DEF_OPT_SUBMENU( menuStr[4], &menuAudio ),
+@@ -298,6 +306,7 @@ static struct SubMenu menuCheats   = DEF_SUBMENU( menuStr[6], optsCheats );
+ /* main options menu definition */
+ 
+ static struct Option optsMain[] = {
 +    DEF_OPT_BUTTON ( optMpStr, optmenu_act_online ),
-     DEF_OPT_BUTTON ( menuStr[5], optmenu_act_exit ),
-     // NOTE: always keep cheats the last option here because of the half-assed way I toggle them
-     DEF_OPT_SUBMENU( menuStr[6], &menuCheats )
-@@ -524,6 +533,8 @@ void optmenu_toggle(void) {
+ #ifdef BETTERCAMERA
+     DEF_OPT_SUBMENU( menuStr[1], &menuCamera ),
+ #endif
+@@ -485,6 +494,7 @@ void optmenu_draw(void) {
+ 
+ //This has been separated for interesting reasons. Don't question it.
+ void optmenu_draw_prompt(void) {
++    if (gMpActive) return; // (closed during an online game)
+     gSPDisplayList(gDisplayListHead++, dl_ia_text_begin);
+     optmenu_draw_text(264, 212, optSmallStr[optmenu_open], 0);
+     gSPDisplayList(gDisplayListHead++, dl_ia_text_end);
+@@ -524,6 +534,8 @@ void optmenu_toggle(void) {
  }
  
  void optmenu_check_buttons(void) {
@@ -1795,7 +1828,7 @@ index 56ebdeb..9a9be86 100644
          u32 key = controller_get_raw_key();
          if (key != VK_INVALID) {
 diff --git a/src/game/paintings.c b/src/game/paintings.c
-index 6cae19c..471b8d6 100644
+index 6cae19c..1b42425 100644
 --- a/src/game/paintings.c
 +++ b/src/game/paintings.c
 @@ -16,6 +16,7 @@
@@ -1817,6 +1850,25 @@ index 6cae19c..471b8d6 100644
  
      // Because true or false would be too simple...
      if (resetTimer == RESET_TIMER) {
+@@ -1265,11 +1268,14 @@ Gfx *geo_painting_update(s32 callContext, UNUSED struct GraphNode *node, UNUSED
+         gPaintingUpdateCounter = gAreaUpdateCounter;
+ 
+         // Store Mario's floor and position
+-        find_floor(gMarioObject->oPosX, gMarioObject->oPosY, gMarioObject->oPosZ, &surface);
++        // (online play: of the same Mario on every machine, the paintings are part of the game)
++        struct Object *mario = mp_painting_mario();
++
++        find_floor(mario->oPosX, mario->oPosY, mario->oPosZ, &surface);
+         gPaintingMarioFloorType = surface->type;
+-        gPaintingMarioXPos = gMarioObject->oPosX;
+-        gPaintingMarioYPos = gMarioObject->oPosY;
+-        gPaintingMarioZPos = gMarioObject->oPosZ;
++        gPaintingMarioXPos = mario->oPosX;
++        gPaintingMarioYPos = mario->oPosY;
++        gPaintingMarioZPos = mario->oPosZ;
+     }
+     return NULL;
+ }
 diff --git a/src/game/platform_displacement.c b/src/game/platform_displacement.c
 index 29a741c..37c33b3 100644
 --- a/src/game/platform_displacement.c
@@ -1999,6 +2051,34 @@ index b48478d..1f21914 100644
      switch (arg1) {
          case 0:
              retVar = intro_play_its_a_me_mario();
+diff --git a/src/menu/star_select.c b/src/menu/star_select.c
+index 08b988e..7823462 100644
+--- a/src/menu/star_select.c
++++ b/src/menu/star_select.c
+@@ -17,6 +17,7 @@
+ #include "game/segment7.h"
+ #include "sm64.h"
+ #include "star_select.h"
++#include "pc/mp.h"
+ #include "text_strings.h"
+ #include "prevent_bss_reordering.h"
+ 
+@@ -257,6 +258,7 @@ void print_course_number(void) {
+  * Print act selector strings, some with special checks.
+  */
+ void print_act_selector_strings(void) {
++    mp_merge_controllers(); // online play: any player may choose (and every machine reads the same sticks)
+ #ifdef VERSION_EU
+     unsigned char myScore[][10] = { {TEXT_MYSCORE}, {TEXT_MY_SCORE_FR}, {TEXT_MY_SCORE_DE} };
+ #else
+@@ -414,6 +416,7 @@ s32 lvl_init_act_selector_values_and_stars(UNUSED s32 arg, UNUSED s32 unused) {
+  * Also updates objects and returns act number selected after is chosen.
+  */
+ s32 lvl_update_obj_and_load_act_button_actions(UNUSED s32 arg, UNUSED s32 unused) {
++    mp_merge_controllers(); // online play: any player may choose
+     if (sActSelectorMenuTimer >= 11) {
+         // If any of these buttons are pressed, play sound and go to course act
+ #ifndef VERSION_EU
 diff --git a/src/pc/pc_main.c b/src/pc/pc_main.c
 index 923e7ea..0e778ce 100644
 --- a/src/pc/pc_main.c

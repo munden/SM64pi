@@ -60,6 +60,7 @@ void mp_warp_triggered(struct MarioState *m, s32 sameArea);
 s32 mp_warp_single(void);                       /* the one player a warp inside the area moves, or -1 for everyone */
 
 /* menus, drawing */
+void mp_merge_controllers(void);                /* a screen for everyone: the game reads all the players' pads as one */
 void mp_set_owner_cur(void);                    /* the current player owns the menu or dialog that just opened */
 void mp_render_begin(void);
 void mp_render_end(void);
@@ -73,6 +74,8 @@ s32 mp_geo_push(struct Object *o);
 void mp_geo_pop(s32 prev);
 s32 mp_hide_dialog(void);
 s32 mp_hide_transition(void);
+s32 mp_single_transition(void);                 /* a warp inside the area is under way: one player's fade, not everyone's */
+struct Object *mp_painting_mario(void);         /* the Mario the paintings react to */
 void mp_draw_overlay(void);
 void mp_ui_open(void);
 s32 mp_block_save(void);

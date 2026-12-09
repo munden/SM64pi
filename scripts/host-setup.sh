@@ -12,7 +12,7 @@ cat > /etc/apt/sources.list.d/ports.sources <<'SRC'
 Types: deb
 Architectures: arm64 armhf
 URIs: http://ports.ubuntu.com/ubuntu-ports
-Suites: noble noble-updates
+Suites: noble noble-updates noble-security
 Components: main universe
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 SRC

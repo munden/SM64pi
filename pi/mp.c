@@ -20,6 +20,11 @@
  *   takes everyone along (the game holds one area at a time). A player who dies comes back next to another player
  *   for one of the shared lives; when none are left everyone is thrown out of the course, as after a death.
  *
+ *   Nothing that the game depends on may come from drawing. The original game moves a few things while it draws
+ *   (animation frames, what a model carries, where a held object sits, which room Mario is in, paintings), and
+ *   every player draws from another camera. Online those are done in the game step, or from the same Mario on
+ *   every machine: mp_objects_done(), mp_after_mario_update(), mp_geo_sim_object(), mp_painting_mario().
+ *
  *   Same start for all. When the host starts the game every machine restarts the game program (exec, keeping the
  *   connection), so all begin from the very same state, with the host's save file sent through the lobby.
  *
@@ -27,7 +32,8 @@
  *
  * Environment (testing): SM64_MP_SERVER=host[:port] (default pi.munden.org:27007), SM64_MP_NAME, SM64_MP_AUTO=host[:players]
  * or join (go through the lobby unattended), SM64_MP_BOT=seed (random button presses), SM64_MP_LOG=file (per-frame
- * checksums), SM64_MP_DELAY=frames.
+ * checksums), SM64_MP_TRACE=from:to (those frames in full), SM64_MP_LEVEL=n (start there), SM64_MP_TESTSTAR=frame (a
+ * star drops onto the first player), SM64_MP_DELAY=frames.
  */
 #include "mp.h"
 #include "sm64.h"
@@ -182,8 +188,10 @@ static void mp_ctx(s32 p) {
     gMarioPlatform = M.p[p].platform;
     gMarioCurrentRoom = M.p[p].room;
     if (M.heavy != p) {
+        struct Object *boss = gSecondCameraFocus;      /* set by the boss himself, for every player's camera */
         heavy_save(M.heavy);
         heavy_load(p);
+        gSecondCameraFocus = boss;
         M.heavy = p;
     }
 }
@@ -213,6 +221,26 @@ s32 mp_next(s32 i) {
 }
 
 s32 mp_cur(void) { return gMpActive ? M.cur : 0; }
+
+/* For a screen that belongs to everyone (choosing the star of a course): one pad made of all the players' pads. It
+ * stays until the next player is made current. */
+void mp_merge_controllers(void) {
+    static struct Controller all;
+    if (!gMpActive) return;
+    memset(&all, 0, sizeof all);
+    for (s32 i = 0; i < MP_MAX; i++) {
+        const struct Controller *c = &gMpControllers[i];
+        if (!M.p[i].in_game) continue;
+        all.buttonDown |= c->buttonDown;
+        all.buttonPressed |= c->buttonPressed;
+        if (all.rawStickX == 0 && all.rawStickY == 0 && (c->rawStickX != 0 || c->rawStickY != 0)) {
+            all.rawStickX = c->rawStickX; all.rawStickY = c->rawStickY;
+            all.stickX = c->stickX; all.stickY = c->stickY; all.stickMag = c->stickMag;
+        }
+    }
+    gPlayer1Controller = &all;
+    gPlayer3Controller = &all;
+}
 
 s32 mp_player_of(struct Object *o) {
     if (!gMpActive) return o != NULL && o == gMarioObject ? 0 : -1;
@@ -282,6 +310,7 @@ void mp_obj_end(void) { if (gMpActive) mp_share(gMarioState); }
 
 /* ------------------------------------------------------------------------------------------------ checksums */
 
+static s32 sTestStar;
 static u32 sTrace0 = 1, sTrace1;      /* SM64_MP_TRACE=from:to - these frames in full in the log */
 #define TRACING (M.log != NULL && M.frame >= sTrace0 && M.frame <= sTrace1)
 
@@ -328,6 +357,13 @@ static void hash_camera(void) {
         h = fnv(h, &gCurrentArea->camera->yaw, 2);
     }
     h = fnv(h, &gCameraMovementFlags, 2);
+    if (TRACING && gCurrentArea != NULL && gCurrentArea->camera != NULL) {
+        struct Camera *c = gCurrentArea->camera;
+        fprintf(M.log, "  cam%d pos %.9g %.9g %.9g foc %.9g %.9g %.9g yaw %d mode %d cut %d cyaw %d flags %x sel %x cpos %.9g %.9g %.9g cfoc %.9g %.9g %.9g goal %.9g %.9g %.9g room %d\n",
+            M.cur, gLakituState.pos[0], gLakituState.pos[1], gLakituState.pos[2], gLakituState.focus[0], gLakituState.focus[1], gLakituState.focus[2],
+            gLakituState.yaw, c->mode, c->cutscene, c->yaw, (u16) gCameraMovementFlags, (u16) sSelectionFlags, c->pos[0], c->pos[1], c->pos[2],
+            c->focus[0], c->focus[1], c->focus[2], gLakituState.goalPos[0], gLakituState.goalPos[1], gLakituState.goalPos[2], gMarioCurrentRoom);
+    }
     M.h_cam = h;
 }
 
@@ -344,7 +380,8 @@ static void hash_frame_end(void) {
     M.h_glob = fnv(M.h_glob, &gMenuMode, 2);
     h = fnv(h, &M.h_mario, 4); h = fnv(h, &M.h_cam, 4); h = fnv(h, &M.h_obj, 4); h = fnv(h, &M.h_glob, 4);
     if (M.log) {
-        fprintf(M.log, "%u all=%08x mario=%08x cam=%08x obj=%08x glob=%08x lvl=%d area=%d\n", f, h, M.h_mario, M.h_cam, M.h_obj, M.h_glob, gCurrLevelNum, gCurrAreaIndex);
+        fprintf(M.log, "%u all=%08x mario=%08x cam=%08x obj=%08x glob=%08x lvl=%d area=%d lives=%d coins=%d stars=%d\n", f, h, M.h_mario, M.h_cam, M.h_obj, M.h_glob,
+            gCurrLevelNum, gCurrAreaIndex, gMarioStates[first_in_game()].numLives, gMarioStates[first_in_game()].numCoins, gMarioStates[first_in_game()].numStars);
         if ((f & 63) == 0) fflush(M.log);
     }
     if (f % HASH_EVERY == 0) {
@@ -365,6 +402,12 @@ static void hash_frame_end(void) {
 
 void mp_objects_done(void) {
     if (!gMpActive) return;
+    if (sTestStar > 0 && M.frame >= (u32) sTestStar && gMarioStates[first_in_game()].marioObj != NULL) {
+        /* testing (SM64_MP_TESTSTAR=frame): a star drops onto the first player */
+        struct Object *star = spawn_object(gMarioStates[first_in_game()].marioObj, MODEL_STAR, bhvStar);
+        star->oPosY += 40.0f;
+        sTestStar = 0;
+    }
     mp_rest();
     /* Animations move on while things are drawn, and not every machine draws on every step: do it here. */
     for (s32 i = 0; i < OBJECT_POOL_CAPACITY; i++) {
@@ -574,7 +617,11 @@ static void respawn_player(s32 p) {
     m->marioObj->oIntangibleTimer = 0;
     vec3f_set(m->marioObj->header.gfx.scale, 1.0f, 1.0f, 1.0f);
     set_mario_action(m, m->action == ACT_WATER_IDLE ? ACT_WATER_IDLE : ACT_IDLE, 0);
-    if (gCurrentArea != NULL && gCurrentArea->camera != NULL) reset_camera(gCurrentArea->camera);
+    if (gCurrentArea != NULL && gCurrentArea->camera != NULL) {
+        struct Object *boss = gSecondCameraFocus;      /* the others are still fighting him */
+        reset_camera(gCurrentArea->camera);
+        gSecondCameraFocus = boss;
+    }
     M.p[p].respawn = 0;
 }
 
@@ -695,6 +742,19 @@ void mp_geo_pop(s32 prev) {
 /* A sign or a talking character is read by one player; the others do not get the text box over their picture. */
 s32 mp_hide_dialog(void) { return gMpActive && gMenuMode == -1 && gDialogID >= 0 && M.owner != M.local; }
 s32 mp_hide_transition(void) { return gMpActive && M.trans_player >= 0 && M.trans_player != M.local; }
+s32 mp_single_transition(void) { return gMpActive && M.trans_player >= 0; }
+
+/* A painting ripples when Mario comes near and the camera of a Mario who jumps in looks at it. With several Marios it
+ * is the first one standing at a painting, the same on every machine. */
+struct Object *mp_painting_mario(void) {
+    if (!gMpActive) return gMarioObject;
+    for (s32 i = 0; i < MP_MAX; i++) {
+        struct MarioState *m = &gMarioStates[i];
+        if (M.p[i].in_game && M.p[i].obj != NULL && m->floor != NULL && m->floor->type >= SURFACE_PAINTING_WOBBLE_A6
+            && m->floor->type <= SURFACE_PAINTING_WARP_FC) return M.p[i].obj;
+    }
+    return M.p[first_in_game()].obj != NULL ? M.p[first_in_game()].obj : gMarioObject;
+}
 s32 mp_skip_render(void) { return M.skip_render; }
 
 /* ------------------------------------------------------------------------------------------------ text and boxes */
@@ -1028,7 +1088,7 @@ static void ui_draw(void) {
             const NetLobbyInfo *ls = net_lobbies(&n);
             if (n == 0) ui_text(160, 130, "No games yet. Waiting...", 1, 255, 255, 255);
             for (s32 i = 0; i < n && i < 7; i++) {
-                snprintf(line, sizeof line, "%s  %d/%d%s", ls[i].title, ls[i].players, ls[i].max, ls[i].state ? "  playing" : "");
+                snprintf(line, sizeof line, "%s  %d of %d%s", ls[i].title, ls[i].players, ls[i].max, ls[i].state ? "  playing" : "");
                 ui_menu_line(170 - 16 * i, line, U.sel == i);
             }
             ui_text(160, 40, "A: Join   B: Back", 1, 200, 200, 200);
@@ -1177,7 +1237,12 @@ static void match_frame(void) {
     net_pump();
     read_local_pad();
     if (U.state == UI_MATCH_OVER) { ui_update(); ui_only_frame(); return; }
-    if (net_take_ended()) { match_over("The host ended the game", 1); return; }
+    if (net_take_ended()) {
+        s32 others = 0;
+        for (s32 i = 0; i < M.count; i++) if (i != M.local && M.p[i].in_game && M.p[i].drop_at < 0) others++;
+        match_over(M.is_host && others > 0 ? "You ended the game" : others > 0 ? "The host ended the game" : "The other players left", 1);
+        return;
+    }
     if (net_state() != NETC_ONLINE) { match_over("The connection was lost", 0); return; }
     if (!M.p[M.local].in_game) { match_over("You left the game", 0); return; }
     if (sFinished) {
@@ -1295,6 +1360,7 @@ static void begin_match(const char *spec) {
     const char *lg = getenv("SM64_MP_LOG");
     if (lg != NULL && *lg) M.log = fopen(lg, "w");
     if ((lg = getenv("SM64_MP_TRACE")) != NULL) sscanf(lg, "%u:%u", &sTrace0, &sTrace1);
+    if ((lg = getenv("SM64_MP_TESTSTAR")) != NULL) sTestStar = atoi(lg);
     gMpActive = 1;
     mp_ctx(0);
     fprintf(stderr, "mp: online game, %d players, you are player %d (%s)%s, file %s, delay %d\n", players, you + 1, M.p[you].name, host ? ", host" : "", file_letter(M.file_num), M.delay);
@@ -1386,12 +1452,15 @@ s32 mp_player_died(struct MarioState *m, s32 op) { (void) m; (void) op; return -
 void mp_warp_triggered(struct MarioState *m, s32 s) { (void) m; (void) s; }
 s32 mp_warp_single(void) { return -1; }
 void mp_set_owner_cur(void) {}
+void mp_merge_controllers(void) {}
 void mp_render_begin(void) {}
 void mp_render_end(void) {}
 s32 mp_geo_push(struct Object *o) { (void) o; return -1; }
 void mp_geo_pop(s32 p) { (void) p; }
 s32 mp_hide_dialog(void) { return 0; }
 s32 mp_hide_transition(void) { return 0; }
+s32 mp_single_transition(void) { return 0; }
+struct Object *mp_painting_mario(void) { return gMarioObject; }
 void mp_draw_overlay(void) {}
 void mp_ui_open(void) {}
 s32 mp_block_save(void) { return 0; }

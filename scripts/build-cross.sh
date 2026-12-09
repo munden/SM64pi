@@ -20,13 +20,13 @@ cp "$ROM" "$SRC/baserom.us.z64"
 cd "$SRC"
 
 # Asset tools must run on the host, so build them with the host compiler first.
-make -C tools -j"$(nproc)"
+make -C tools -j"${JOBS:-$(nproc)}"
 
 build() { # triplet, uname -m value, output name
   # machine/model select the Makefile's Cortex-A53 flags (the Zero 2 W has the Pi 3's CPU).
   make VERSION=us TARGET_RPI=1 CROSS="$1-" CC="$1-gcc" CXX="$1-g++" \
     SDLCONFIG="$1-pkg-config sdl2" machine="$2" model="Raspberry Pi 3" \
-    BUILD_DIR="build/us_pc_$3" -j"$(nproc)"
+    BUILD_DIR="build/us_pc_$3" -j"${JOBS:-$(nproc)}"
   cp "build/us_pc_$3/sm64.us.f3dex2e.arm" "$ROOT/dist/sm64.us.$3"
   "$1-strip" "$ROOT/dist/sm64.us.$3"
 }
