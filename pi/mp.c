@@ -1102,7 +1102,7 @@ static void ui_draw(void) {
                 for (s32 c = 0; c < COURSE_COUNT; c++) for (s32 k = 0; k < 7; k++) stars += (sf.courseStars[c] >> k) & 1;
                 for (s32 k = 24; k < 32; k++) stars += (sf.flags >> k) & 1;
             }
-            snprintf(line, sizeof line, "File %s   %d stars", file_letter(file), stars);
+            snprintf(line, sizeof line, "File %s   %d %s", file_letter(file), stars, stars == 1 ? "star" : "stars");
             ui_text(160, 172, line, 1, 200, 200, 200);
             for (s32 i = 0; i < L->n; i++) {
                 s32 is_host = L->m[i].slot == L->host_slot;
