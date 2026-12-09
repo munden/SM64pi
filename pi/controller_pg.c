@@ -588,6 +588,7 @@ static void controller_pg_read(OSContPad *pad) {
     if (held & (2 | 4)) pad->button |= B_BUTTON;
     if (held & 16) pad->button |= Z_TRIG;
     if (held & 32) pad->button |= R_TRIG;
+    if (held & 64) pad->button |= L_TRIG;                        /* Back/Select: the online play menu */
     if (held & 128) pad->button |= START_BUTTON;
     if ((held & 256) || (held & 8) || ry < -0.5f) pad->button |= U_CBUTTONS;
     if ((held & 512) || ry > 0.5f) pad->button |= D_CBUTTONS;
