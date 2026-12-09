@@ -17,7 +17,8 @@
  *
  *   Shared and not shared. Coins, stars, keys, lives and the save file (the host's) belong to everyone. Health,
  *   caps and held objects are each player's own. Entering a painting, a door to another area or finishing a star
- *   takes everyone along (the game holds one area at a time). A player who dies comes back next to another player
+ *   takes everyone along (the game holds one area at a time). Marios can punch and jump on each other: a short
+ *   stun, no health lost (mario_vs_mario). A player who dies comes back next to another player
  *   for one of the shared lives; when none are left everyone is thrown out of the course, as after a death.
  *
  *   Nothing that the game depends on may come from drawing. The original game moves a few things while it draws
@@ -117,6 +118,7 @@ static struct {
         struct Object *obj, *platform;
         s16 room;
         s32 respawn;                      /* frames until this player comes back, 0: alive */
+        s32 stun_rest;                    /* frames until another Mario can knock this one over again */
         s32 last_frame, drop_at;          /* newest input frame we hold; first frame without this player (-1: none) */
         In ring[RING];
         u8 *heavy;                        /* this player's copy of the mpctx section */
@@ -400,8 +402,50 @@ static void hash_frame_end(void) {
 
 /* ------------------------------------------------------------------------------------------------ the game side */
 
+/* Marios can punch each other and jump on each other's heads: no health lost, the one hit is knocked over or
+ * flattened for a moment. All hits of a step are found first and then dealt, so two who punch at once both fall. */
+#define STUN_REST 45
+
+static s32 can_fight(s32 p) {
+    struct MarioState *m = &gMarioStates[p];
+    return M.p[p].in_game && M.p[p].obj != NULL && M.p[p].respawn == 0 && m->marioObj == M.p[p].obj && m->health >= 0x100
+        && !(m->action & ACT_FLAG_INTANGIBLE) && (m->action & ACT_GROUP_MASK) != ACT_GROUP_CUTSCENE;
+}
+
+static void mario_vs_mario(void) {
+    u32 hit[MP_MAX][MP_MAX];
+    s32 any = 0;
+    for (s32 b = 0; b < MP_MAX; b++) if (M.p[b].stun_rest > 0) M.p[b].stun_rest--;
+    if (gTimeStopState & TIME_STOP_ACTIVE) return;
+    memset(hit, 0, sizeof hit);
+    for (s32 a = 0; a < MP_MAX; a++) {
+        if (!can_fight(a)) continue;
+        for (s32 b = 0; b < MP_MAX; b++) {
+            struct MarioState *ma = &gMarioStates[a], *mb = &gMarioStates[b];
+            if (b == a || !can_fight(b) || M.p[b].stun_rest > 0) continue;
+            if ((mb->action & ACT_FLAG_INVULNERABLE) || (mb->action & ACT_GROUP_MASK) == ACT_GROUP_AUTOMATIC) continue;
+            f32 dx = ma->pos[0] - mb->pos[0], dy = ma->pos[1] - mb->pos[1], dz = ma->pos[2] - mb->pos[2];
+            if (dx * dx + dz * dz > 90.0f * 90.0f || dy > 160.0f || dy < -160.0f) continue;
+            hit[a][b] = mp_mario_attack(ma, mb);
+            any |= hit[a][b] != 0;
+        }
+    }
+    if (!any) return;
+    for (s32 b = 0; b < MP_MAX; b++) {
+        for (s32 a = 0; a < MP_MAX; a++) {
+            if (hit[a][b] == 0) continue;
+            mp_ctx(b);
+            mp_mario_stun(&gMarioStates[a], &gMarioStates[b], hit[a][b]);
+            M.p[b].stun_rest = STUN_REST;
+            if (M.log) fprintf(M.log, "  hit: player %d by player %d (%x)\n", b + 1, a + 1, hit[a][b]);
+            break;
+        }
+    }
+}
+
 void mp_objects_done(void) {
     if (!gMpActive) return;
+    mario_vs_mario();
     if (sTestStar > 0 && M.frame >= (u32) sTestStar && gMarioStates[first_in_game()].marioObj != NULL) {
         /* testing (SM64_MP_TESTSTAR=frame): a star drops onto the first player */
         struct Object *star = spawn_object(gMarioStates[first_in_game()].marioObj, MODEL_STAR, bhvStar);

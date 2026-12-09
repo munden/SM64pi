@@ -831,6 +831,64 @@ index 7ae9f1e..53362c8 100644
          switch (gMenuMode) {
              case 0:
                  mode = render_pause_courses_and_castle();
+diff --git a/src/game/interaction.c b/src/game/interaction.c
+index 7a9c520..2ae9e22 100644
+--- a/src/game/interaction.c
++++ b/src/game/interaction.c
+@@ -520,6 +520,53 @@ void bounce_off_object(struct MarioState *m, struct Object *o, f32 velY) {
+     play_sound(SOUND_ACTION_BOUNCE_OFF_OBJECT, m->marioObj->header.gfx.cameraToObject);
+ }
+ 
++/**
++ * Online play, Mario against Mario: what kind of hit a lands on b right now (0: none). A punch, a kick, a
++ * dive or a slide kick count, and so does coming down on his head.
++ */
++u32 mp_mario_attack(struct MarioState *a, struct MarioState *b) {
++    u32 interaction = determine_interaction(a, b->marioObj) & INT_ATTACK_NOT_FROM_BELOW;
++
++    // from above means onto him: at least waist high over the other Mario, and not beside him
++    if (interaction & (INT_HIT_FROM_ABOVE | INT_GROUND_POUND_OR_TWIRL)) {
++        f32 dx = a->pos[0] - b->pos[0];
++        f32 dz = a->pos[2] - b->pos[2];
++
++        if (a->pos[1] < b->pos[1] + 60.0f || dx * dx + dz * dz > 65.0f * 65.0f) {
++            interaction = 0;
++        }
++    }
++    return interaction;
++}
++
++/**
++ * Online play: b takes the hit from a (see mp_mario_attack). It costs no health: a punch knocks him over,
++ * a jump on his head flattens him for a moment and a bounces off.
++ */
++void mp_mario_stun(struct MarioState *a, struct MarioState *b, u32 interaction) {
++    if (interaction & (INT_HIT_FROM_ABOVE | INT_GROUND_POUND_OR_TWIRL)) {
++        if (interaction & INT_HIT_FROM_ABOVE) {
++            bounce_off_object(a, b->marioObj, 30.0f);
++        }
++        b->squishTimer = 30;
++        b->forwardVel = 0.0f;
++    } else {
++        // he falls away from the one who hit him
++        b->faceAngle[1] = atan2s(a->pos[2] - b->pos[2], a->pos[0] - b->pos[0]);
++        b->forwardVel = -16.0f;
++        play_sound(SOUND_ACTION_HIT_2, a->marioObj->header.gfx.cameraToObject);
++    }
++    play_sound(SOUND_MARIO_OOOF2, b->marioObj->header.gfx.cameraToObject);
++
++    if (b->action & ACT_FLAG_SWIMMING) {
++        drop_and_set_mario_action(b, ACT_BACKWARD_WATER_KB, 0);
++    } else if (b->action & ACT_FLAG_AIR) {
++        drop_and_set_mario_action(b, ACT_BACKWARD_AIR_KB, 0);
++    } else {
++        drop_and_set_mario_action(b, ACT_SOFT_BACKWARD_GROUND_KB, 0);
++    }
++}
++
+ void hit_object_from_below(struct MarioState *m, UNUSED struct Object *o) {
+     m->vel[1] = 0.0f;
+     set_camera_shake_from_hit(SHAKE_HIT_FROM_BELOW);
 diff --git a/src/game/level_update.c b/src/game/level_update.c
 index 72a6a60..1e9c627 100644
 --- a/src/game/level_update.c

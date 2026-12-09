@@ -54,6 +54,10 @@ void mp_update_cameras(void);
 void mp_camera_flags_all(s32 set, s32 clear);
 void mp_regroup(void);                          /* bring the others to the current player (area changed under them) */
 
+/* Mario against Mario (interaction.c): a hit stuns for a moment and costs no health */
+u32 mp_mario_attack(struct MarioState *a, struct MarioState *b);
+void mp_mario_stun(struct MarioState *a, struct MarioState *b, u32 interaction);
+
 /* warps and dying */
 s32 mp_player_died(struct MarioState *m, s32 warpOp);   /* -1: not handled here (use the game's own death) */
 void mp_warp_triggered(struct MarioState *m, s32 sameArea);
